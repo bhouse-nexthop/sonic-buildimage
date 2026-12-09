@@ -1,0 +1,23 @@
+# Python packages that vendor sonic_platform packages import in PMON.
+# Dockerfile.j2 installs this file with pip3 install -r, and the Bazel PMON
+# runtime plan (//dockers/docker-platform-monitor/bazel:python_plan) reads it
+# as its lock roots, so both builds install the same set. grpcio and
+# grpcio-tools keep their own Dockerfile.j2 step and plan roots: they install
+# with --no-build-isolation and are stripped, and their pin must match the
+# build container's.
+#
+# After editing, refresh the Bazel lock with
+#   bazel run //dockers/docker-platform-monitor/bazel/python:update -- --uv <uv 0.11.0>
+
+# Ragile
+requests
+# Nexthop
+python-dateutil==2.9.0.post0
+# PCI transactions
+libpci
+# Process and system monitoring
+psutil
+# Block device information
+blkinfo
+# SMBus/PMBus I2C transactions
+smbus2

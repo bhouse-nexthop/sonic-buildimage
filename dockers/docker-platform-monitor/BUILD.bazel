@@ -22,6 +22,7 @@ exports_files([
     "ssd_tools/iSmart",
     "ssd_tools/SmartCmd",
     "base_image_files/cmd_wrapper",
+    "requirements.txt",
 ])
 
 _COMPATIBLE = [

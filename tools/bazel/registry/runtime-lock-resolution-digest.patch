@@ -1,0 +1,191 @@
+diff --git a/python/runtime_lock.bzl b/python/runtime_lock.bzl
+index a675432..4c4fde0 100644
+--- a/python/runtime_lock.bzl
++++ b/python/runtime_lock.bzl
+@@ -47,13 +47,17 @@ def _plan_impl(ctx):
+     ]}
+     if ctx.attr.site_packages:
+         values["site_packages"] = ctx.attr.site_packages
++    if not ctx.attr.roots and not ctx.file.roots_file:
++        fail("python_runtime_plan requires roots, roots_file or both")
++    if ctx.file.roots_file:
++        values["roots_file"] = ctx.file.roots_file.path
+     values["metadata"] = [{"path": value.file.path, "producer": value.producer} for value in metadata.values()]
+     values["constraints"] = constraints
+     ctx.actions.write(manifest, json.encode(values))
+     _run(
+         ctx,
+         ["plan", "--manifest", manifest, "--output", plan],
+-        [manifest] + [value.file for value in metadata.values()] + ctx.files.constraints,
++        [manifest] + [value.file for value in metadata.values()] + ctx.files.constraints + ctx.files.roots_file,
+         [plan],
+         "PythonRuntimePlan",
+     )
+@@ -70,7 +74,12 @@ python_runtime_plan = rule(
+     attrs = dict(_EXECUTION_ATTRS, **{
+         "packages": attr.label_list(providers = [PythonRuntimeInfo]),
+         "site_packages": attr.string_list(doc = "Target Python search directories used to select installed distribution metadata. Empty preserves unfiltered archive discovery."),
+-        "roots": attr.string_list(mandatory = True),
++        "roots": attr.string_list(doc = "Root requirements; combined with roots_file when both are set."),
++        "roots_file": attr.label(
++            allow_single_file = True,
++            doc = "Requirements-style file of additional roots, one requirement per line, so an image can " +
++                  "share them with another installer. Comments and blank lines are ignored; options are rejected.",
++        ),
+         "source_distributions": attr.string_list(doc = "Names known to be source-built, including required producers that may be absent."),
+         "python_version": attr.string(mandatory = True),
+         "python_platform": attr.string(mandatory = True),
+diff --git a/python/runtime_lock.py b/python/runtime_lock.py
+index 025cab0..d4f0865 100644
+--- a/python/runtime_lock.py
++++ b/python/runtime_lock.py
+@@ -40,6 +40,106 @@ def read_json(path):
+     return json.loads(Path(path).read_text())
+ 
+ 
++# Version 2 digests only resolution inputs; version 1 digested the whole plan.
++SCHEMA_VERSION = 2
++
++# Source metadata that can change uv's result. Wheel archive and METADATA
++# digests and producer labels identify a build, not a resolution: Bazel tracks
++# the wheels as inputs of the layers that install them, and verify_installation
++# compares the installed metadata with these fields.
++RESOLUTION_SOURCE_FIELDS = ("distribution", "version", "requires_dist", "requires_python", "extras")
++
++# Plan fields excluded from the digest: sources and constraints are projected
++# below, and the remaining two are derived from the other fields.
++_PROJECTED_PLAN_FIELDS = ("sources", "constraints", "external_requirements", "selected_sources")
++
++# pip's requirements-file comment rule: "#" at line start or after whitespace.
++_COMMENT = re.compile(r"(^|\s)#.*$")
++
++
++def requirement_lines(content):
++    """Logical requirements-file lines, joined and stripped as pip does.
++
++    A line ending in a backslash continues onto the next, except a comment
++    line, which always ends where it is written.
++    """
++    logical = []
++    pending = None
++    for physical in content.splitlines():
++        if physical.endswith("\\") and not re.match(r"\s*#", physical):
++            pending = (pending or "") + physical[:-1]
++            continue
++        logical.append(physical if pending is None else pending + physical)
++        pending = None
++    if pending is not None:
++        logical.append(pending)
++    for line in logical:
++        line = _COMMENT.sub("", line).strip()
++        if line:
++            yield line
++
++
++def read_roots(path):
++    """Root requirements from a requirements-style file shared with other installers."""
++    roots = []
++    for line in requirement_lines(Path(path).read_text()):
++        if line.startswith("-") or " --" in line or "\t--" in line:
++            raise RuntimeLockError("roots_file supports requirement lines only: " + line)
++        roots.append(str(Requirement(line)))
++    return roots
++
++
++def constraint_requirements(content):
++    """Constraint lines by canonical name; others are kept under the empty name."""
++    constraints = {}
++    for line in requirement_lines(content):
++        line = re.sub(r"\s+--hash[=\s]\S+", "", line).strip()
++        try:
++            if line.startswith("-"):
++                raise ValueError(line)
++            requirement = Requirement(line)
++        except ValueError:
++            # Options such as --index-url, and lines packaging cannot read,
++            # can affect any distribution, so they always participate.
++            constraints.setdefault("", set()).add(line)
++            continue
++        constraints.setdefault(canonicalize_name(requirement.name), set()).add(str(requirement))
++    return constraints
++
++
++def resolution_inputs(plan, locked_names):
++    """The part of a plan that can change the resolution recorded in a lock.
++
++    site_packages stays in as well: it decides which installed metadata the
++    check compares with the lock.
++
++    Constraints participate only for distributions in the lock, for source
++    distributions and as options. A constraint on any other name cannot select
++    a locked version, and update starts from the reviewed lock, so editing it
++    leaves an unchanged resolution valid.
++    """
++    relevant = {""} | set(locked_names) | {canonicalize_name(name) for name in plan.get("source_distributions", [])}
++    relevant.update(canonicalize_name(source["distribution"]) for source in plan["sources"])
++    view = {key: value for key, value in plan.items() if key not in _PROJECTED_PLAN_FIELDS}
++    # uv receives the sorted, de-duplicated requests, so root order is not an input.
++    view["roots"] = sorted(set(plan["roots"]))
++    view["sources"] = sorted(({key: sorted(source[key]) if key in ("requires_dist", "extras") else source[key]
++                               for key in RESOLUTION_SOURCE_FIELDS if key in source} for source in plan["sources"]),
++                             key=lambda source: canonicalize_name(source["distribution"]))
++    constraints = set()
++    for item in plan["constraints"]:
++        for name, values in constraint_requirements(item["content"]).items():
++            if name in relevant:
++                constraints.update(values)
++    view["constraints"] = sorted(constraints)
++    return view
++
++
++def plan_digest(plan, lock_content):
++    """Digest of the resolution inputs that the given lock depends on."""
++    return digest(canonical_json(resolution_inputs(plan, locked_packages(lock_content))))
++
++
+ def target_environment(python_version, python_platform, overrides=None):
+     version = Version(python_version)
+     if len(version.release) < 2:
+@@ -141,7 +241,9 @@ def make_plan(manifest):
+         parsed = urlsplit(url)
+         if parsed.username is not None or parsed.password is not None:
+             raise RuntimeLockError("index credentials must be supplied outside lock inputs")
+-    plan["schema_version"] = 1
++    plan["schema_version"] = SCHEMA_VERSION
++    if manifest.get("roots_file"):
++        plan["roots"] = list(plan["roots"]) + read_roots(manifest["roots_file"])
+     sources = {}
+     for item in manifest["metadata"]:
+         source = read_json(item["path"])
+@@ -218,15 +320,17 @@ def check(plan, requirements, lock, inputs):
+         if not Path(path).is_file():
+             raise RuntimeLockError("missing runtime lock input: " + str(path))
+     record = read_json(inputs)
+-    if record.get("schema_version") != 1 or record.get("plan_sha256") != digest(canonical_json(plan)):
+-        raise RuntimeLockError("runtime lock is stale: source metadata or target environment changed")
++    lock_bytes = Path(lock).read_bytes()
++    # The plan digest selects constraints by locked name, so the lock must be
++    # the reviewed one before it can decide freshness.
++    if record.get("lock_sha256") != digest(lock_bytes):
++        raise RuntimeLockError("reviewed runtime lock content changed")
++    if record.get("schema_version") != SCHEMA_VERSION or record.get("plan_sha256") != plan_digest(plan, lock_bytes.decode()):
++        raise RuntimeLockError("runtime lock is stale: dependency metadata, constraints or target environment changed")
+     wanted = requirements_text(plan).encode()
+     actual = Path(requirements).read_bytes()
+     if actual != wanted or record.get("requirements_sha256") != digest(actual):
+         raise RuntimeLockError("runtime requests are stale or modified")
+-    lock_bytes = Path(lock).read_bytes()
+-    if record.get("lock_sha256") != digest(lock_bytes):
+-        raise RuntimeLockError("reviewed runtime lock content changed")
+     validate_lock(plan, lock_bytes.decode())
+     return record
+ 
+@@ -396,7 +500,7 @@ def update(plan, requirements, lock, inputs, uv, cache_dir=None):
+             raise RuntimeLockError("uv dependency resolution failed:\n" + result.stderr)
+         locked = lock_file.read_bytes()
+         packages = validate_lock(plan, locked.decode())
+-        record = {"schema_version": 1, "plan_sha256": digest(canonical_json(plan)),
++        record = {"schema_version": SCHEMA_VERSION, "plan_sha256": plan_digest(plan, locked.decode()),
+                   "requirements_sha256": digest(requests), "lock_sha256": digest(locked),
+                   "uv_version": plan["uv_version"], "packages": packages}
+         _publish({Path(requirements): requests, Path(lock): locked,

@@ -95,7 +95,10 @@ bazel_dep(
 )
 single_version_override(
     module_name = "sonic-build-infra",
-    patches = ["//tools/bazel/registry:elf-runtime-cache-links.patch"],
+    patches = [
+        "//tools/bazel/registry:elf-runtime-cache-links.patch",
+        "//tools/bazel/registry:runtime-lock-resolution-digest.patch",
+    ],
     patch_strip = 1,
 )
 bazel_dep(name = "grub", version = "2.12.sonic.2")

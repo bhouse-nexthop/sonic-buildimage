@@ -31,7 +31,6 @@ wheel_layer(
         "python-dateutil",
         "requests",
         "smbus2",
-        "thrift",
         "urllib3",
     ]],
 )

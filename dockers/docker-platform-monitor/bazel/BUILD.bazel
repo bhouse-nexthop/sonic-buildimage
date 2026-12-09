@@ -111,17 +111,13 @@ python_runtime_plan(
     packages = _INHERITED_SOURCES + _SOURCES + _APT_SOURCES,
     python_platform = "x86_64-unknown-linux-gnu",
     python_version = "3.13",
+    # Dockerfile.j2 installs grpcio and grpcio-tools in their own step; it
+    # installs the vendor platform roots from roots_file with pip3 install -r.
     roots = _SOURCE_NAMES + _APT_NAMES + [
         "grpcio==1.71.0",
         "grpcio-tools==1.71.0",
-        "thrift",
-        "requests",
-        "python-dateutil==2.9.0.post0",
-        "libpci",
-        "psutil",
-        "blkinfo==0.2.0",
-        "smbus2",
     ],
+    roots_file = "//dockers/docker-platform-monitor:requirements.txt",
     site_packages = [
         "/usr/local/lib/python3.13/dist-packages",
         "/usr/lib/python3/dist-packages",
