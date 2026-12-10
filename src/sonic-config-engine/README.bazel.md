@@ -134,7 +134,9 @@ Each component owns its direct Python requirements, and each pin lives in one
 dependencies and its test runner belong in `../sonic-py-common/requirements.in`.
 Config-engine adds its own packages in this directory's `requirements.in`.
 Build tools (setuptools, wheel, pytest-runner and installer, in py-common's
-`requirements.in`) carry no version; the lock records it.
+`requirements.in`) carry no version; the lock records it. So does a package
+that another pin bounds: protobuf (bounded by grpcio-tools) and
+jinjanator-plugins (bounded by jinjanator).
 
 The Python supervisor utility owns its direct dependency in
 `../sonic-supervisord-utilities/requirements.in`. It uses the same lock and pip
