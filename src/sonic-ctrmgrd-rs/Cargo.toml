@@ -55,7 +55,7 @@ derive_builder = "0.20"
 getset = "0.1"
 lazy_static = "1.4"
 owning_ref = "0.4"
-strum = { version = "0.26", features = ["derive"] }
+strum = { version = "0.28", features = ["derive"] }
 regex = "1"
 dashmap = "6"
 itertools = "0.15"
