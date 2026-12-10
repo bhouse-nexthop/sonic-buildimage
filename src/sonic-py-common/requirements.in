@@ -3,9 +3,6 @@ natsort==8.4.0
 PyYAML==6.0.4
 # The version Make's config-engine image installs (swsssdk requires >=4.5.4).
 redis==6.1.0
-# Keep the Make-pinned source for the legacy SWSSSDK test dependency.
-# Production redis-dump-load comes from @redis_dump_load.
-redis-dump-load @ https://github.com/p/redis-dump-load/archive/758549795174dc6b3be70810e0e4d6308f80f1a3.tar.gz
 grpcio==1.71.0
 # No version: grpcio-tools bounds it, and the lock records it.
 protobuf
